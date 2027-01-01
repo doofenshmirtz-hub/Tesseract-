@@ -4,7 +4,6 @@
  */
 
 const { EventEmitter } = require('events');
-const { SENSOR_TYPE } = require('../types');
 
 class BaseSensor extends EventEmitter {
   constructor({ id, type, position = { x: 0, y: 0, z: 0 }, range = 5000,

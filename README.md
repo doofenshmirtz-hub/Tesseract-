@@ -1,14 +1,18 @@
-# Drone Interceptor
+# Tesseract — Modular UAV Platform
 
-A from-scratch drone interceptor software stack with a complete simulation, plus a hardware architecture document. Built with pure Node.js (no external npm packages).
+A from-scratch, modular UAV platform with simulation, hardware architecture, and parametric CAD designs. Built with pure Node.js (no external npm packages).
 
 ## Overview
 
-This project implements the core software architecture of a counter-UAS (C-UAS) interceptor system:
+Tesseract is a **modular, integrated UAV platform**. The same software stack, hardware architecture, and CAD files can be combined in different ways to produce different UAV classes:
 
-```
-Observe -> Coordinate -> Decide
-```
+- **Tethered or free-flying** (persistent vs limited flight time)
+- **Long endurance or short-range**
+- **GPS-dependent or GPS-independent** (jammers, visual-inertial navigation)
+- **Single or swarm** (collaborative multi-UAV)
+- **Surveillance, interceptor, or payload delivery**
+
+The architecture follows the **Observe → Coordinate → Decide** pattern:
 
 - **Observe**: Multi-sensor detection (radar, RF/SIGINT, EO/IR, acoustic)
 - **Coordinate**: Multi-sensor track de-duplication and association
@@ -18,6 +22,7 @@ It also includes:
 - A **simulation** (`node src/simulate.js`) that runs a scenario with rogue, hostile, cooperative, and bird targets.
 - An automated **test suite** (`node test/test.js`) — 11/11 passing.
 - A **hardware architecture** document (`hardware.md` → `hardware.pdf`).
+- **Parametric CAD models** (`cad/`) for the frame, net launcher, and battery sled.
 
 ## Repository Structure
 
@@ -31,9 +36,16 @@ It also includes:
 │   └── (other sensor classes inline in simulate.js)
 ├── test/
 │   └── test.js              # Automated test suite
+├── cad/
+│   ├── frame_arms.scad      # Parametric quad frame (arms, motor mounts, center plate)
+│   ├── net_launcher.scad    # Spring-loaded net drum with dual servo-triggered latches
+│   ├── battery_sled.scad    # Quick-swap sled for battery + compute + payload bays
+│   └── README.md            # CAD usage, print settings, integration notes
 ├── hardware.md              # Hardware architecture document
 ├── hardware.pdf             # Hardware architecture PDF (generated)
-└── hardware.tex             # LaTeX source (for regeneration)
+├── hardware.tex             # LaTeX source (for regeneration)
+├── project-overview.html    # Visual project overview page
+└── README.md                # This file
 ```
 
 > Note: sensor classes (RadarSensor, RFSensor, EOIRSensor, AcousticSensor) are defined inline in `src/simulate.js` for simplicity.
@@ -56,24 +68,6 @@ Expected behavior:
 
 ```bash
 node test/test.js
-```
-
-### Expected test output
-
-```
-PASS: simulation starts
-PASS: hostile drone triggers engagement request
-PASS: rogue drone triggers engagement request
-PASS: hostile engagement authorized
-PASS: rogue engagement authorized
-PASS: hostile target neutralized
-PASS: rogue target neutralized
-PASS: cooperative drone is NOT engaged (correct)
-PASS: bird is NOT engaged (correct)
-PASS: launch count is 2
-PASS: no denials expected
-
-11 passed, 0 failed
 ```
 
 ## Architecture
@@ -137,7 +131,7 @@ Engagement is requested when `score >= THREAT_ENGAGE_MIN * 100` (0.70 * 100 = 70
 ### Interceptor Manager
 
 - Maintains a pool of launchers (default 2).
-- `requestLaunch(trackId, effector)` assigns an idle launcher, emits `INTERCEPTOR_LAUNCH`, and after ~0.5–1.3 s (simulated) marks the target neutralized and emits `TARGET_NEUTRALIZED`.
+- `requestLaunch(trackId, effector)` assigns an idle launcher, emits `INTERCEPTOR_LAUNCH`, and after ~3–5 simulation ticks marks the target neutralized and emits `TARGET_NEUTRALIZED`.
 
 ## Dependencies
 
@@ -145,7 +139,7 @@ None — pure Node.js built-ins (`events`).
 
 ## Requirements
 
-- Node.js v18 or later (for `Set`, template literals, etc.)
+- Node.js v18 or later
 - Linux / Android / macOS (Termux compatible)
 
 ## License

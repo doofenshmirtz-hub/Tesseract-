@@ -14,38 +14,11 @@
  */
 
 const { EventEmitter } = require('events');
-
-/* ============================ TYPES / CONSTANTS ============================ */
-
-const EVENTS = {
-  DETECTION_RAW: 'detection.raw',
-  TRACK_UPDATED: 'track.updated',
-  THREAT_SCORED: 'threat.scored',
-  ENGAGE_REQUEST: 'engage.request',
-  ENGAGE_AUTHORIZED: 'engage.authorized',
-  ENGAGE_DENIED: 'engage.denied',
-  INTERCEPTOR_LAUNCH: 'interceptor.launch',
-  TARGET_NEUTRALIZED: 'target.neutralized',
-  SIM_COMPLETE: 'sim.complete',
-};
-
-const DRONE_CLASS = {
-  COOPERATIVE: 'cooperative',
-  ROGUE: 'rogue',
-  HOSTILE: 'hostile',
-  BIRD: 'bird',
-  UNKNOWN: 'unknown',
-};
-
-const EFFECTOR_TYPE = {
-  NET_CAPTURE: 'net_capture',
-  KINETIC_RAM: 'kinetic_ram',
-  JAM: 'jam',
-};
-
-const TRACK_CONFIRM_MIN = 0.55;
-const THREAT_ENGAGE_MIN = 0.70;
-const AUTO_AUTHORIZE_SCORE = 90;
+const {
+  EVENTS, DRONE_CLASS, EFFECTOR_TYPE,
+  THREAT_ENGAGE_MIN, AUTO_AUTHORIZE_SCORE,
+  MIN_TRACK_AGE_TICKS, INTERCEPTOR_FLIGHT_MIN_TICKS, INTERCEPTOR_FLIGHT_MAX_TICKS,
+} = require('./types.js');
 
 /* ============================ SENSORS ============================ */
 
@@ -102,15 +75,20 @@ class BaseSensor extends EventEmitter {
       if (!t.active) continue;
       if (!this.inCoverage(t.position.x, t.position.y)) continue;
       if (this._rand() > this.detectionRate) continue;
+
       const mx = t.position.x + this._gaussian();
       const my = t.position.y + this._gaussian();
+      const mz = (t.position.z || 0) + this._gaussian() * 0.5;
+      const mvx = t.velocity.x + this._gaussian() * 0.2;
+      const mvy = t.velocity.y + this._gaussian() * 0.2;
+
       detections.push({
         id: `${this.id}-d-${this.tickCount}`,
         sensorId: this.id,
         sensorType: this.type,
         targetId: t.id,
-        position: { x: mx, y: my, z: t.position.z || 0 },
-        velocity: { x: t.velocity.x, y: t.velocity.y, z: t.velocity.z || 0 },
+        position: { x: mx, y: my, z: mz },
+        velocity: { x: mvx, y: mvy, z: t.velocity.z || 0 },
         confidence: Math.min(0.99, Math.max(0.1, (t.signatureStrength || 0.7) - this.noise)),
         timestamp,
         rawClass: t.droneClass,
@@ -120,6 +98,10 @@ class BaseSensor extends EventEmitter {
       });
     }
     return detections;
+  }
+
+  toJSON() {
+    return { id: this.id, type: this.type, position: this.position, enabled: this.enabled };
   }
 }
 
@@ -170,7 +152,7 @@ class MultiSensorDetector extends EventEmitter {
   constructor({ sensors = [] } = {}) {
     super();
     this.sensors = sensors;
-    this.tracks = new Map();      // targetId -> track object
+    this.tracks = new Map();      // targetId -> track object (keyed by targetId!)
     this.nextTrackId = 1;
   }
 
@@ -189,7 +171,7 @@ class MultiSensorDetector extends EventEmitter {
     }
     const deduped = Array.from(best.values());
 
-    // associate / spawn tracks
+    // associate / spawn tracks — KEYED BY targetId so we find existing tracks
     for (const track of this.tracks.values()) track.lastUpdate = timestamp - 10;
     for (const d of deduped) {
       const track = this.tracks.get(d.targetId);
@@ -203,7 +185,7 @@ class MultiSensorDetector extends EventEmitter {
         track.sizeClass = d.sizeClass;
       } else {
         const tid = `track-${this.nextTrackId++}`;
-        this.tracks.set(tid, {
+        this.tracks.set(d.targetId, {
           trackId: tid, targetId: d.targetId,
           x: d.position.x, y: d.position.y,
           vx: d.velocity.x, vy: d.velocity.y,
@@ -216,12 +198,14 @@ class MultiSensorDetector extends EventEmitter {
     }
 
     // prune stale
-    for (const tid of [...this.tracks.keys()]) {
-      if (timestamp - this.tracks.get(tid).lastUpdate > 6) this.tracks.delete(tid);
+    for (const targetId of [...this.tracks.keys()]) {
+      if (timestamp - this.tracks.get(targetId).lastUpdate > 6) {
+        this.tracks.delete(targetId);
+      }
     }
 
-    for (const [tid, trk] of this.tracks) {
-      this.emit(EVENTS.TRACK_UPDATED, { trackId: tid, track: trk });
+    for (const [targetId, trk] of this.tracks) {
+      this.emit(EVENTS.TRACK_UPDATED, { trackId: trk.trackId, targetId, track: trk });
     }
 
     return { detections: deduped, tracks: [...this.tracks.values()] };
@@ -234,14 +218,14 @@ class FusionCenter extends EventEmitter {
   constructor({ dt = 1 } = {}) {
     super();
     this.dt = dt;
-    this.tracks = new Map();
+    this.tracks = new Map();      // targetId -> fused track
     this.nextTrackId = 1;
   }
 
   processDetections(detections, timestamp) {
     for (const d of detections) {
-      const tid = d.targetId || `track-${this.nextTrackId++}`;
-      const track = this.tracks.get(tid);
+      const targetId = d.targetId || `track-${this.nextTrackId++}`;
+      const track = this.tracks.get(targetId);
       if (track) {
         const a = 0.35;
         track.x = a * d.position.x + (1 - a) * track.x;
@@ -250,32 +234,50 @@ class FusionCenter extends EventEmitter {
         track.lastSeen = timestamp;
         track.updateCount = (track.updateCount || 1) + 1;
         track.sensorContrib[d.sensorType] = (track.sensorContrib[d.sensorType] || 0) + 1;
-        track.droneClass = d.rawClass || track.droneClass;
+        // Cross-sensor confidence voting instead of last-wins:
+        track.classVotes[d.rawClass] = (track.classVotes[d.rawClass] || 0) + 1;
+        if (d.rfFingerprint) track.rfFingerprint = d.rfFingerprint;
+        if (d.linkType) track.linkType = d.linkType;
       } else {
-        this.tracks.set(tid, {
-          trackId: tid, targetId: d.targetId || tid,
+        this.tracks.set(targetId, {
+          trackId: targetId, targetId,
           x: d.position.x, y: d.position.y,
           confidence: d.confidence,
           firstSeen: timestamp, lastSeen: timestamp, updateCount: 1,
           droneClass: d.rawClass || 'unknown',
           sizeClass: d.sizeClass,
           sensorContrib: { [d.sensorType]: 1 },
+          classVotes: { [d.rawClass]: 1 },
+          rfFingerprint: d.rfFingerprint,
+          linkType: d.linkType,
         });
       }
     }
-    for (const tid of [...this.tracks.keys()]) {
-      if (timestamp - this.tracks.get(tid).lastSeen > 6) this.tracks.delete(tid);
+    for (const targetId of [...this.tracks.keys()]) {
+      if (timestamp - this.tracks.get(targetId).lastSeen > 6) {
+        this.tracks.delete(targetId);
+      }
     }
-    return [...this.tracks.values()].map(t => ({
-      ...t,
-      confidence: Math.min(0.99, t.confidence + Math.min(0.15, Object.keys(t.sensorContrib || {}).length * 0.04)),
-    }));
+    return [...this.tracks.values()].map(t => {
+      // consensus class: most voted rawClass
+      const votes = t.classVotes || {};
+      let bestClass = t.droneClass;
+      let bestVotes = 0;
+      for (const [cls, v] of Object.entries(votes)) {
+        if (v > bestVotes) { bestVotes = v; bestClass = cls; }
+      }
+      return {
+        ...t,
+        droneClass: bestClass,
+        confidence: Math.min(0.99, t.confidence + Math.min(0.15, Object.keys(t.sensorContrib || {}).length * 0.04)),
+      };
+    });
   }
 
   classifyThreat(track) {
     let score = track.confidence * 30;
     const w = { hostile: 40, rogue: 25, cooperative: 5, bird: -30, unknown: 15 };
-    score += w[track.droneClass] || 15;
+    score += w[track.droneClass] ?? 15;   // nullish coalescing, not ||
     score += Object.keys(track.sensorContrib || {}).length * 5;
     score += Math.min(10, (track.updateCount || 1) * 1);
     return Math.max(0, Math.min(100, score));
@@ -291,6 +293,7 @@ class DecisionEngine extends EventEmitter {
     this.pendingAuth = new Map();
     this.authorized = new Map();
     this.autoApproveThreshold = AUTO_AUTHORIZE_SCORE;
+    this.operatorGate = true;   // human-in-the-loop: auto-authorize only above threshold
   }
 
   evaluateTracks(tracks, timestamp) {
@@ -298,6 +301,10 @@ class DecisionEngine extends EventEmitter {
       const score = this.fusion.classifyThreat(t);
       if (this.pendingAuth.has(t.trackId) || this.authorized.has(t.trackId)) continue;
       if (score < THREAT_ENGAGE_MIN * 100) continue;
+      // dwell: require track to exist for MIN_TRACK_AGE_TICKS to avoid spurious engages
+      const ageTicks = timestamp - (t.firstSeen || timestamp);
+      if (ageTicks < MIN_TRACK_AGE_TICKS) continue;
+
       this.pendingAuth.set(t.trackId, { trackId: t.trackId, score, requestedAt: timestamp });
       this.emit(EVENTS.ENGAGE_REQUEST, {
         trackId: t.trackId, score, droneClass: t.droneClass,
@@ -310,12 +317,22 @@ class DecisionEngine extends EventEmitter {
 
   authorize(trackId, effector, timestamp) {
     const pending = this.pendingAuth.get(trackId);
-    if (!pending) return { ok: false };
-    const eff = effector || (pending.score >= 85 ? 'kinetic_ram' : pending.score >= 70 ? 'net_capture' : 'jam');
+    if (!pending) return { ok: false, reason: 'no pending authorization' };
+    const eff = effector || (pending.score >= this.autoApproveThreshold ? EFFECTOR_TYPE.KINETIC_RAM : EFFECTOR_TYPE.NET_CAPTURE);
     const decision = { trackId, decision: 'authorized', effector: eff, score: pending.score, authorizedAt: timestamp };
     this.pendingAuth.delete(trackId);
     this.authorized.set(trackId, decision);
     this.emit(EVENTS.ENGAGE_AUTHORIZED, { ...decision, timestamp });
+    return { ok: true, ...decision };
+  }
+
+  deny(trackId, reason, timestamp) {
+    const pending = this.pendingAuth.get(trackId);
+    if (!pending) return { ok: false, reason: 'no pending authorization' };
+    const decision = { trackId, decision: 'denied', reason: reason || 'operator override', score: pending.score, deniedAt: timestamp };
+    this.pendingAuth.delete(trackId);
+    this.authorized.set(trackId, decision);
+    this.emit(EVENTS.ENGAGE_DENIED, { ...decision, timestamp });
     return { ok: true, ...decision };
   }
 
@@ -330,33 +347,64 @@ class InterceptorManager extends EventEmitter {
     super();
     this.launchers = [];
     this.neutralized = new Set();
+    this.activeFlights = new Map();   // trackId -> { launcherId, startTick, endTick }
+    this._rngState = 98765;           // deterministic LCG for flight durations
     for (let i = 0; i < count; i++) {
       this.launchers.push({ id: `IL-${i + 1}`, status: 'idle' });
     }
   }
+
+  _rand() {
+    this._rngState = (this._rngState * 1664525 + 1013904223) >>> 0;
+    return this._rngState / 0xFFFFFFFF;
+  }
+
   requestLaunch(trackId, effector, timestamp) {
+    if (this.activeFlights.has(trackId)) return { ok: false, reason: 'already intercepting' };
     const launcher = this.launchers.find(l => l.status === 'idle');
     if (!launcher) return { ok: false, reason: 'no idle launcher' };
+
+    const flightTicks = INTERCEPTOR_FLIGHT_MIN_TICKS +
+      Math.floor(this._rand() * (INTERCEPTOR_FLIGHT_MAX_TICKS - INTERCEPTOR_FLIGHT_MIN_TICKS + 1));
     launcher.status = 'enroute';
+    this.activeFlights.set(trackId, { launcherId: launcher.id, startTick: timestamp, endTick: timestamp + flightTicks });
+
     this.emit(EVENTS.INTERCEPTOR_LAUNCH, { trackId, launcherId: launcher.id, effector, timestamp });
-    setTimeout(() => {
-      launcher.status = 'idle';
-      this.neutralized.add(trackId);
-      this.emit(EVENTS.TARGET_NEUTRALIZED, { trackId, timestamp: Date.now() });
-    }, 500 + Math.random() * 800);
-    return { ok: true, launcherId: launcher.id, effector };
+
+    return { ok: true, launcherId: launcher.id, effector, flightTicks };
   }
+
+  tick(targets, timestamp) {
+    // resolve flights whose endTick has arrived
+    for (const [trackId, flight] of this.activeFlights) {
+      if (timestamp >= flight.endTick) {
+        const launcher = this.launchers.find(l => l.id === flight.launcherId);
+        if (launcher) launcher.status = 'idle';
+        this.activeFlights.delete(trackId);
+        this.neutralized.add(trackId);
+        // mark target inactive in simulator so it stops generating detections
+        for (const t of targets) {
+          if (t.id === trackId) { t.active = false; }
+        }
+        this.emit(EVENTS.TARGET_NEUTRALIZED, { trackId, timestamp, effector: 'intercepted' });
+      }
+    }
+  }
+
+  getLauncherStatus() { return this.launchers.map(l => ({ ...l })); }
+  getStats() { return { launchers: this.getLauncherStatus(), pending: this.activeFlights.size, neutralized: this.neutralized.size }; }
 }
 
 /* ============================ C2 HUB ============================ */
 
 class C2Hub extends EventEmitter {
-  constructor({ detector, fusion, decision, interceptor }) {
+  constructor({ detector, fusion, decision, interceptor, humanInLoop = true } = {}) {
     super();
     this.detector = detector;
     this.fusion = fusion;
     this.decision = decision;
     this.interceptor = interceptor;
+    this.humanInLoop = humanInLoop;   // when true, require human authorize() call
     this.timestamp = 0;
     this.stats = { detections: 0, tracks: 0, confirmed: 0, engageRequests: 0, authorized: 0, denied: 0, neutralized: 0, launches: 0 };
     this._wire();
@@ -366,8 +414,14 @@ class C2Hub extends EventEmitter {
     this.decision.on(EVENTS.ENGAGE_REQUEST, ({ trackId, score, reason, timestamp }) => {
       this.stats.engageRequests++;
       console.log(`[C2] ENGAGE REQUEST track=${trackId} score=${Math.round(score)} reason="${reason}" @t=${timestamp}`);
-      if (score >= this.decision.autoApproveThreshold) this.decision.authorize(trackId, EFFECTOR_TYPE.KINETIC_RAM, timestamp);
-      else if (score >= 70) this.decision.authorize(trackId, EFFECTOR_TYPE.NET_CAPTURE, timestamp);
+      // Auto-authorize only when human-in-the-loop is OFF; otherwise wait for explicit authorize()
+      if (!this.humanInLoop) {
+        if (score >= this.decision.autoApproveThreshold) {
+          this.decision.authorize(trackId, EFFECTOR_TYPE.KINETIC_RAM, timestamp);
+        } else if (score >= THREAT_ENGAGE_MIN * 100) {
+          this.decision.authorize(trackId, EFFECTOR_TYPE.NET_CAPTURE, timestamp);
+        }
+      }
     });
     this.decision.on(EVENTS.ENGAGE_AUTHORIZED, ({ trackId, effector, score, authorizedAt }) => {
       this.stats.authorized++;
@@ -393,6 +447,7 @@ class C2Hub extends EventEmitter {
     const confirmed = this.fusion.processDetections(detections, this.timestamp);
     this.stats.confirmed = confirmed.length;
     this.decision.evaluateTracks(confirmed, this.timestamp);
+    this.interceptor.tick(targets, this.timestamp);
     return { timestamp: this.timestamp, detections: detections.length, tracks: tracks.length, confirmed: confirmed.length };
   }
 }
@@ -435,7 +490,7 @@ function run() {
   const fusion = new FusionCenter({ dt: 1 });
   const decision = new DecisionEngine({ fusion });
   const interceptor = new InterceptorManager({ count: 2 });
-  const hub = new C2Hub({ detector, fusion, decision, interceptor });
+  const hub = new C2Hub({ detector, fusion, decision, interceptor, humanInLoop: true });
 
   console.log('=== Drone Interceptor Simulation Starting ===\n');
 

@@ -1,0 +1,147 @@
+<meta name="claude:viewport-fit-sides" content="cover">
+<title>Tesseract UAV Platform Overview</title>
+<meta name="claude:search" content="Project overview page for the Tesseract UAV platform repo. Explains the modular integrated UAV concept, the Observe-Coordinate-Decide software architecture, the simulation scenarios and test results, the parametric CAD models (frame arms, net launcher, battery sled), hardware layers, findings, and future roadmap for new members.">
+<style>
+  :root {
+    --bg: #0b0f1a;
+    --fg: #e6e9f0;
+    --accent: #4fc3a1;
+    --accent2: #7b9dd4;
+    --muted: #8a93a8;
+    --card: #141b2e;
+    --card-border: #2a3450;
+    color-scheme: dark;
+  }
+  body { margin: 0; font-family: 'Inter', sans-serif; background: var(--bg); color: var(--fg); padding-left: max(16px, env(safe-area-inset-left, 0px)); padding-right: max(16px, env(safe-area-inset-right, 0px)); }
+  * { box-sizing: border-box; }
+  h1, h2, h3 { font-family: 'Space Grotesk', sans-serif; }
+  .wrap { max-width: 960px; margin: 0 auto; padding: 2rem 0 4rem; }
+  header { text-align: center; padding: 3rem 1rem 2rem; }
+  header h1 { font-size: 2.4rem; margin: 0.4rem 0; background: linear-gradient(90deg, var(--accent), var(--accent2)); -webkit-background-clip: text; background-clip: text; color: transparent; }
+  header p { color: var(--muted); max-width: 640px; margin: 0 auto; line-height: 1.6; }
+  .cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 1rem; margin: 2rem 0; }
+  .card { background: var(--card); border: 1px solid var(--card-border); border-radius: 12px; padding: 1.2rem; }
+  .card h3 { margin-top: 0; color: var(--accent); font-size: 1.05rem; }
+  .card p { color: var(--muted); font-size: 0.9rem; line-height: 1.5; }
+  section { margin: 3rem 0; }
+  section h2 { border-bottom: 1px solid var(--card-border); padding-bottom: 0.5rem; color: var(--accent2); }
+  .flow { display: flex; flex-wrap: wrap; gap: 0.5rem; align-items: center; justify-content: center; margin: 1.5rem 0; }
+  .flow span { background: var(--card); border: 1px solid var(--card-border); padding: 0.4rem 0.9rem; border-radius: 999px; font-size: 0.85rem; color: var(--fg); }
+  .flow .arrow { color: var(--accent); border: none; background: transparent; padding: 0; }
+  table { width: 100%; border-collapse: collapse; margin: 1rem 0; font-size: 0.9rem; }
+  th, td { border: 1px solid var(--card-border); padding: 0.6rem 0.8rem; text-align: left; color: var(--fg); }
+  th { background: var(--card); color: var(--accent2); }
+  .code { background: #0d1117; border: 1px solid var(--card-border); border-radius: 8px; padding: 0.8rem 1rem; font-family: 'JetBrains Mono', monospace; font-size: 0.82rem; overflow-x: auto; color: #c9d1d9; }
+  .badge { display: inline-block; background: rgba(79, 195, 161, 0.15); color: var(--accent); border-radius: 999px; padding: 0.15rem 0.6rem; font-size: 0.75rem; margin-right: 0.3rem; }
+  ol li, ul li { line-height: 1.6; color: var(--muted); }
+  footer { text-align: center; color: var(--muted); font-size: 0.85rem; padding: 2rem 0; }
+</style>
+<body>
+<div class="wrap">
+  <header>
+    <div class="badge">Project Overview</div>
+    <h1>Tesseract</h1>
+    <p>An integrated, modular UAV platform: airframe, CAD designs, and a simulation-driven software stack — configured per mission. Built with pure Node.js; no external packages.</p>
+  </header>
+
+  <section id="concept">
+    <h2>What Tesseract Is</h2>
+    <p>Tesseract is a <strong>modular UAV platform</strong> — different airframe, sensor, and software modules that combine according to mission: tethered or free-flying, long endurance or short-range, with or without GPS, single or swarm. The design goal is one core system with interchangeable parts, so the same software, hardware, and CAD files serve multiple UAV types.</p>
+    <div class="flow">
+      <span>Airframe (CAD)</span><span class="arrow">+</span><span>Sensors</span><span class="arrow">→</span><span>Observe</span><span class="arrow">→</span><span>Coordinate</span><span class="arrow">→</span><span>Decide</span><span class="arrow">→</span><span>Effector / Module</span>
+    </div>
+  </section>
+
+  <section id="stack">
+    <h2>Software Stack</h2>
+    <div class="cards">
+      <div class="card"><h3>🛰️ Sensors</h3><p>Radar, RF/SIGINT, EO/IR optical validation, Acoustic backup, and Open Drone ID decoding.</p></div>
+      <div class="card"><h3>📡 Detector</h3><p>Collects detections, de-duplicates per target, spawns and prunes tracks keyed by target ID so existing tracks are found and smoothed.</p></div>
+      <div class="card"><h3>🧠 Fusion</h3><p>Kalman-style smoothing, multi-sensor confidence bonus, cross-sensor class voting (consensus, not last-wins).</p></div>
+      <div class="card"><h3>🎯 Decision</h3><p>Threat scoring (0–100), human-in-the-loop authorization, dwell time before engagement, effector selection (net capture / kinetic ram / jam).</p></div>
+      <div class="card"><h3>🚀 Interceptor Manager</h3><p>Launcher pool, deterministic flight durations in simulation ticks, target deactivation on neutralization.</p></div>
+      <div class="card"><h3>🖥️ C2 Hub</h3><p>Wires everything together, runs the tick loop, logs ENGAGE REQUEST / AUTHORIZED / NEUTRALIZED, collects stats.</p></div>
+    </div>
+  </section>
+
+  <section id="files">
+    <h2>Repo Contents</h2>
+    <table>
+      <tr><th>File</th><th>What it is</th></tr>
+      <tr><td>src/simulate.js</td><td>Complete software stack + simulation runner</td></tr>
+      <tr><td>src/types.js</td><td>Constants, event names, thresholds (single source of truth)</td></tr>
+      <tr><td>src/sensors/base-sensor.js</td><td>Base sensor class with deterministic LCG noise</td></tr>
+      <tr><td>test/test.js</td><td>Automated test suite</td></tr>
+      <tr><td>cad/frame_arms.scad</td><td>Parametric quad frame (arms, motor mounts, center plate, landing legs)</td></tr>
+      <tr><td>cad/net_launcher.scad</td><td>Spring-loaded net drum with dual servo-triggered latches</td></tr>
+      <tr><td>cad/battery_sled.scad</td><td>Quick-swap sled for battery + compute + payload bays</td></tr>
+      <tr><td>cad/README.md</td><td>CAD usage, print settings, integration notes</td></tr>
+      <tr><td>hardware.md / hardware.pdf</td><td>Hardware architecture document</td></tr>
+      <tr><td>hardware.tex</td><td>LaTeX source (for regenerating the PDF)</td></tr>
+      <tr><td>README.md</td><td>Project documentation</td></tr>
+    </table>
+  </section>
+
+  <section id="sim">
+    <h2>Simulation</h2>
+    <div class="code">node src/simulate.js</div>
+    <p>The simulation builds sensors (radar, RF, EO/IR, acoustic) and runs a scenario with four targets:</p>
+    <table>
+      <tr><th>Target</th><th>Expected behavior</th></tr>
+      <tr><td>drone-hostile</td><td>detected → engagement request → authorized → interceptor launches → neutralized</td></tr>
+      <tr><td>drone-rogue</td><td>detected → engagement request → authorized → interceptor launches → neutralized</td></tr>
+      <tr><td>drone-coop</td><td>correctly ignored (cooperative drone)</td></tr>
+      <tr><td>drone-bird</td><td>correctly ignored (false alarm suppressed)</td></tr>
+    </table>
+    <p>Tests (<code>test/test.js</code>) assert the simulation output: hostile/rogue trigger requests, get authorized, get neutralized, cooperative and bird are not engaged, launch count is 2, denials 0. The test runner checks printed output, so keep the log lines stable.</p>
+  </section>
+
+  <section id="cad">
+    <h2>CAD Designs</h2>
+    <p>Parametric OpenSCAD models in <code>cad/</code> — edit the USER PARAMETERS at the top, then F5/F6 to preview, F7 to export STL/STEP.</p>
+    <table>
+      <tr><th>File</th><th>What it models</th></tr>
+      <tr><td>frame_arms.scad</td><td>Quad frame: carbon tube arms, motor mounts, center plate, landing legs. Parameters: frame size, tube OD/wall, motor bolt circles, plate size.</td></tr>
+      <tr><td>net_launcher.scad</td><td>Net drum: spool, flanges, servo bays, latch hooks, ejection guide. Parameters: drum OD/ID, spring, servo, ejection angle.</td></tr>
+      <tr><td>battery_sled.scad</td><td>Quick-swap sled: base plate, side rails, battery bay, Jetson/radar bays, connector panel. Parameters: pack and payload dimensions.</td></tr>
+    </table>
+    <p>Print notes: PETG/ASA, orientation per file, supports where needed. See <code>cad/README.md</code> for full guidance.</p>
+  </section>
+
+  <section id="hardware">
+    <h2>Hardware Layer</h2>
+    <div class="flow">
+      <span>Sensors</span><span class="arrow">→</span><span>Edge PC (Jetson Orin)</span><span class="arrow">→</span><span>C2 Console (TAK)</span><span class="arrow">→</span><span>Interceptor / Module</span><span class="arrow">→</span><span>Effector</span>
+    </div>
+    <p>Documented in <code>hardware.md</code>: detection (TrueView-class radar, HackRF SDR, FLIR EO/IR gimbal, MEMS mic array), compute (Jetson Orin edge unit + C2 laptop with TAK), comms (900 MHz RC datalink, SiK telemetry, optional SATCOM), and effectors (net capture, kinetic ram, jammer, spoofing, laser).</p>
+  </section>
+
+  <section id="findings">
+    <h2>Findings & Lessons</h2>
+    <ul>
+      <li><strong>Track keying:</strong> tracks must be keyed by target ID — keying by generated track-N orphans every existing track each tick.</li>
+      <li><strong>Single source of truth:</strong> thresholds and effector types live in <code>src/types.js</code>; duplicates caused inconsistent auto-authorize thresholds (85 vs 90 vs 70).</li>
+      <li><strong>Determinism:</strong> seeded LCG for sensor noise and interceptor flight durations gives reproducible runs; wall-clock Date.now() breaks replay.</li>
+      <li><strong>Neutralization semantics:</strong> a neutralized target must be deactivated so it stops generating detections.</li>
+      <li><strong>Class consensus:</strong> last-wins droneClass lets one spoofed sensor reclassify a track; cross-sensor voting fixes it.</li>
+      <li><strong>Human-in-the-loop:</strong> auto-engagement should be opt-in; default requires explicit operator authorize() call.</li>
+      <li><strong>Zero-weight safety:</strong> <code>w[cls] || 15</code> silently overrides a legit zero weight; use <code>?? 15</code>.</li>
+    </ul>
+  </section>
+
+  <section id="future">
+    <h2>Vision & Future Steps</h2>
+    <ol>
+      <li><strong>Build:</strong> print CAD parts, assemble airframe, bench-test flight controller, wire power/comms.</li>
+      <li><strong>Port to Jetson:</strong> move simulation logic to Python ROS 2 nodes (sensor, fusion, decision, launcher).</li>
+      <li><strong>Intercept / test:</strong> tethered hover → free-flight intercept vs cooperative target → radar integration vs non-cooperative target → full kill chain.</li>
+      <li><strong>Modular expansion:</strong> swarm coordination, GPS-denied visual-inertial navigation, alternate effectors (directed energy study), additional CAD variants for other UAV classes.</li>
+    </ol>
+    <p>Long-term vision: one core C2 and software stack with swapable airframes, sensors, and effectors — border surveillance (tethered), urban CI/CT (mini), air-defense intercept (kinetic) — all configurable per mission.</p>
+  </section>
+
+  <footer>
+    Tesseract UAV Platform Overview · for new members · <a href="https://github.com/doofenshmirtz-hub/Tesseract-" style="color: var(--accent)">GitHub repo</a>
+  </footer>
+</div>
+</body>

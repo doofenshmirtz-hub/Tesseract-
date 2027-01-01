@@ -54,7 +54,12 @@ const EFFECTOR_TYPE = {
 const DETECT_CONF_MIN = 0.30;
 const TRACK_CONFIRM_MIN = 0.55;
 const THREAT_ENGAGE_MIN = 0.70;
-const AUTO_AUTHORIZE_SCORE = 90;
+const AUTO_AUTHORIZE_SCORE = 90;   // >= this score -> kinetic_ram; else net_capture
+
+// Engagement timing
+const MIN_TRACK_AGE_TICKS = 2;     // dwell: no engage request before this many ticks of track life
+const INTERCEPTOR_FLIGHT_MIN_TICKS = 3;
+const INTERCEPTOR_FLIGHT_MAX_TICKS = 5;
 
 const GROUP_CLASS = {
   GROUP_1: 'Group-1',   // < 20 kg
@@ -65,5 +70,6 @@ const GROUP_CLASS = {
 module.exports = {
   EVENTS, SENSOR_TYPE, DRONE_CLASS, ENGAGEMENT_STATE, EFFECTOR_TYPE,
   DETECT_CONF_MIN, TRACK_CONFIRM_MIN, THREAT_ENGAGE_MIN, AUTO_AUTHORIZE_SCORE,
+  MIN_TRACK_AGE_TICKS, INTERCEPTOR_FLIGHT_MIN_TICKS, INTERCEPTOR_FLIGHT_MAX_TICKS,
   GROUP_CLASS,
 };
